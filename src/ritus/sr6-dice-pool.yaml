@@ -1,0 +1,10 @@
+id: sr6-dice-pool
+mechanic: pool-count
+name: SR6 Dice Pool
+sides: 6
+threshold: 5
+tiers:
+  exceptional: 6
+  hit: 1
+  miss: 0
+  strong: 4

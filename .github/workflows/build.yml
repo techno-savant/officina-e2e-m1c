@@ -1,0 +1,120 @@
+# officina-pipeline-template: officina-m0@0.3.0
+#
+# App-owned CI template — written by Officina on export; do not hand-edit
+# (the next export rewrites this file; the stamp above is how upgrades are
+# detected). Contract: checkout → npm install → promptuarium validate (hard gate)
+# → zip with system contents at the zip root → create/update a GitHub
+# Release carrying system.json + the versioned zip.
+#
+# Release tooling: the `gh` CLI (preinstalled on GitHub-hosted runners) is
+# used instead of a third-party release action (e.g. softprops/action-gh-
+# release) — no third-party supply-chain surface, and it authenticates with
+# the repository's own GITHUB_TOKEN, keeping the generated repo standalone
+# (pipeline-scaffolding spec: no credentials beyond the default CI token).
+#
+# Stable "latest" manifest: every release carries system.json as an asset,
+# so https://github.com/<owner>/<repo>/releases/latest/download/system.json
+# always resolves to the manifest of the most recent non-prerelease,
+# non-draft release. The staged system.json's `download` field is pinned to
+# THIS tag's system.zip by .github/scripts/stage-system.mjs, so old manifests
+# pointing at their own versioned zip.
+#
+# Tooling: `npx promptuarium` resolves the @eldritchforgeworks/dtk-promptuarium
+# CLI from this repo's own package.json (published to public npm 2026-07-02).
+# Pins recorded for this export (authoritative pin lives in package.json):
+#   @eldritchforgeworks/dtk-types:        unpinned — see package.json
+#   @eldritchforgeworks/dtk-promptuarium: unpinned — see package.json
+#
+# Syntax verified 2026-07-02 against current official docs:
+#   - github.com/actions/checkout            (README: uses actions/checkout@v7)
+#   - github.com/actions/setup-node          (README: uses actions/setup-node@v6,
+#                                             node-version + cache: npm inputs)
+#   - docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+#                                             (permissions: contents: write;
+#                                             on.push.tags globs; workflow_dispatch)
+#   - cli.github.com/manual/gh_release_create (tag + asset args, --title,
+#                                             --notes, --verify-tag)
+#   - cli.github.com/manual/gh_release_upload (--clobber re-upload)
+#   - docs.github.com/en/actions/tutorials/authenticate-with-github_token
+#                                             (GH_TOKEN: secrets.GITHUB_TOKEN)
+#   - docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases
+#                                             (/releases/latest/download/<asset>)
+#   - docs.github.com/en/rest/releases/releases#get-the-latest-release
+#                                             ("latest" = most recent
+#                                             non-prerelease, non-draft release)
+name: "Build & Release (officina-e2e-m1c)"
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+  workflow_dispatch:
+
+# Least privilege: creating/updating a Release needs contents: write, nothing
+# else. All other token permissions default to none when a permissions block
+# is present.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          # no `cache: npm` — setup-node's cache hard-fails without a
+          # lockfile, and freshly generated repos ship none (11.2 finding).
+
+      # Freshly generated repos ship package.json but no lockfile (a lockfile
+      # would require an install run Officina never performs on GM sources),
+      # and npm ci demands one — plain install is correct; the generated
+      # package.json pins the tooling version.
+      - name: Install pinned dependencies
+        run: npm install --no-audit --no-fund
+
+      # Hard gate: an invalid source tree fails the build here and no
+      # release is published (pipeline-scaffolding spec).
+      - name: Validate project source (hard gate)
+        run: npx promptuarium validate --json
+
+      # Stages the installable system into dist/staging and, on tag builds,
+      # rewrites the staged system.json: version from the tag, download
+      # pinned to this tag's system.zip. On workflow_dispatch (branch ref)
+      # the manifest is staged untouched and no release step runs.
+      - name: Stage system contents
+        run: node .github/scripts/stage-system.mjs "$GITHUB_REF_NAME" dist/staging
+
+      # Zip from INSIDE the staging dir so system.json sits at the zip root
+      # (Foundry expects root-level contents; verified against the dnd5e
+      # release layout — design.md F9).
+      - name: Package system zip (contents at zip root)
+        run: |
+          cd dist/staging
+          zip -r ../system.zip .
+
+      - name: Compute sha256 checksum
+        run: |
+          sha256sum dist/system.zip | tee dist/system.zip.sha256
+          {
+            echo '### system.zip sha256'
+            cat dist/system.zip.sha256
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber dist/system.zip dist/staging/system.json
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag \
+              --title "officina-e2e-m1c $GITHUB_REF_NAME" \
+              --notes "Automated Officina release for $GITHUB_REF_NAME." \
+              dist/system.zip dist/staging/system.json
+          fi

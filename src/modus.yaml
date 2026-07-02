@@ -1,0 +1,19 @@
+actors:
+  character:
+    dataModel:
+      attributes:
+        - default: 3
+          max: 6
+          min: 1
+          name: body
+        - default: 3
+          max: 6
+          min: 1
+          name: agility
+      skills:
+        - attribute: agility
+          name: firearms
+    label: Character
+id: officina-e2e-m1c
+ritus: sr6-dice-pool
+schemaVersion: 1
